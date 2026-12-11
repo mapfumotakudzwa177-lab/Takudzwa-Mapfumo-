@@ -39,5 +39,5 @@ document.querySelector("#current-year").textContent = new Date().getFullYear();
 document.querySelector(".contact-form").addEventListener("submit", (event) => {
   event.preventDefault();
   document.querySelector("#form-status").textContent =
-    "Thanks for reaching out. This demo form isn’t connected to an inbox yet.";
+    "Demo only: your message was not sent or stored.";
 });
