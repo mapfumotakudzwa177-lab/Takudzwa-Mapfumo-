@@ -1,0 +1,97 @@
+name: Repository automation
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+  deployment_status:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Install, build, and check
+    if: github.event_name != 'deployment_status'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: echo "No package.json or lockfile is present; this static site has no dependencies to install."
+
+      - name: Build
+        run: echo "No build script is configured; the site is served directly from its static files."
+
+      - name: Check JavaScript syntax
+        run: node --check script.js
+
+  notify:
+    name: Notify AgentRing
+    needs: checks
+    if: >-
+      always() &&
+      (needs.checks.result == 'failure' ||
+       github.event_name == 'workflow_dispatch' ||
+       github.event_name == 'pull_request' ||
+       (github.event_name == 'deployment_status' &&
+        contains(fromJSON('["success","failure","error"]'), github.event.deployment_status.state)))
+    runs-on: ubuntu-latest
+    steps:
+      - name: Send event to AgentRing
+        env:
+          AGENTRING_WEBHOOK_URL: ${{ secrets.AGENTRING_WEBHOOK_URL }}
+          AGENTRING_API_KEY: ${{ secrets.AGENTRING_API_KEY }}
+          REPOSITORY: ${{ github.repository }}
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+          EVENT_SHA: ${{ github.event.pull_request.head.sha || github.event.deployment.sha || github.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+          CHECKS_RESULT: ${{ needs.checks.result }}
+          DEPLOYMENT_STATE: ${{ github.event.deployment_status.state }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ -z "$AGENTRING_WEBHOOK_URL" ] || [ -z "$AGENTRING_API_KEY" ]; then
+            echo "::warning::AgentRing notification skipped: add AGENTRING_WEBHOOK_URL and AGENTRING_API_KEY as Actions secrets."
+            exit 0
+          fi
+
+          STATUS="$CHECKS_RESULT"
+          if [ "$EVENT_NAME" = "deployment_status" ]; then
+            STATUS="$DEPLOYMENT_STATE"
+          fi
+
+          case "$EVENT_NAME" in
+            workflow_dispatch) SUMMARY="Manual workflow test run completed" ;;
+            pull_request) SUMMARY="Pull request checks completed" ;;
+            deployment_status) SUMMARY="Deployment completed with state: $STATUS" ;;
+            *) SUMMARY="Workflow checks failed" ;;
+          esac
+
+          if [ "$STATUS" = "failure" ] || [ "$STATUS" = "error" ]; then
+            SUMMARY="Workflow failed: $SUMMARY"
+          fi
+
+          SHORT_SHA="${EVENT_SHA:0:7}"
+          PAYLOAD="$(jq -n \
+            --arg repository "$REPOSITORY" \
+            --arg branch "$BRANCH" \
+            --arg commit_short_sha "$SHORT_SHA" \
+            --arg workflow_status "$STATUS" \
+            --arg summary "$SUMMARY" \
+            --arg run_url "$RUN_URL" \
+            '{repository: $repository, branch: $branch, commit_short_sha: $commit_short_sha, workflow_status: $workflow_status, summary: $summary, run_url: $run_url}')"
+
+          curl --fail --silent --show-error --max-time 20 \
+            --output /dev/null \
+            --request POST "$AGENTRING_WEBHOOK_URL" \
+            --header "Authorization: Bearer $AGENTRING_API_KEY" \
+            --header "Content-Type: application/json" \
+            --data "$PAYLOAD"
